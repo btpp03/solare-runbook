@@ -214,3 +214,28 @@ curl -s -b j.txt -X POST https://me.solare.cc/api/servers/694/power -H "X-CSRF-T
   -H 'Content-Type: application/json' -d '{"signal":"start"}'
 curl -s -b j.txt https://me.solare.cc/api/servers/694 | jq .server.live
 ```
+
+---
+
+## 10. 敏感动作的安全检查（action_check）—— 2026-12-14 起
+
+签到、买 Sun 这类动作现在会被拦一次：
+
+```json
+POST /api/billing/daily → 403
+{"error":"Please complete a quick security check to continue.","code":"action_check","purpose":"daily"}
+```
+
+官方前端 `guardedChange()`：弹安全检查 → 解掉 → **重放同一个动作**。照抄这条链路就能纯 HTTP 自动化：
+
+| # | 调用 | 关键点 |
+|---|---|---|
+| 1 | `GET /api/auth/challenge?format=2&purpose=<purpose>` | **`format=2` 必带**；不带会回 `409 {"code":"refresh_check"}`（"Security check updated…"），别当成"要刷新页面" |
+| 2 | 当地算 PoW | `sha256(salt + ":" + n)` 前 `bits`(20) 位为 0；`nonce` 发**字符串** |
+| 3 | 出验证码 token | `kind=hcaptcha`→ 交给 hCaptcha solver API（NoneCap 实测：sitekey `6c76e764-356e-46a8-921e-02f67f325fc8`、token 长 2403、约 11 credits/5s）；`kind=slider`→ 本地离线解（本仓 `slide_solver.py`）；`kind=turnstile`→ 纯 HTTP 无解 ✅ |
+| 4 | `POST /api/auth/challenge {id, token\|x, nonce}` | 回 `{"ok":true}` |
+| 5 | 重放原动作 | 这次不再 403 |
+
+- **顺序不能反**：先打动作拿 `action_check`（里面带 `purpose`），再去取检查；每张检查票一次性、不能复用。
+- 客户端当前构建是 `app.js?v=49`（旧版本 v39 里没有这套逻辑，`curl` 拿到的可能是旧版，要看真浏览器里 `document.querySelectorAll('script[src]')` 的实际版本号）。
+- 现成实现（GitHub Actions 每日自动签到，含上面全套 + NoneCap 集成）：https://github.com/btpp03/solare-daily-checkin
